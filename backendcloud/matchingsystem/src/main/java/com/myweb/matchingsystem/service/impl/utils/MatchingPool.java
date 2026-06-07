@@ -6,19 +6,23 @@ import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
 import org.springframework.web.client.RestTemplate;
 
-import java.sql.SQLOutput;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 import java.util.concurrent.locks.ReentrantLock;
 
 @Component
 public class MatchingPool extends Thread{
 
-    private ReentrantLock lock = new ReentrantLock();
-    private static List<Player> players = new ArrayList<>();
+    private static final ReentrantLock lock = new ReentrantLock();
+    private static final List<Player> players = new ArrayList<>();
 
     private static RestTemplate restTemplate;
     private static final String startGameUrl = "http://127.0.0.1:4000/api/pkmatch/start/game/";
+
+    private static final long MATCH_INTERVAL_MS = 1000;
+    private static final int RATING_PER_SECOND = 10;
+
     @Autowired
     public void setRestTemplate(RestTemplate restTemplate) {
         MatchingPool.restTemplate = restTemplate;
@@ -36,13 +40,13 @@ public class MatchingPool extends Thread{
     public void removePlayer(Integer userId) {
         lock.lock();
         try {
-            List<Player> newPlayers = new ArrayList<>();
-            for (Player player : players) {
-                if (!player.getUserId().equals(userId)) {
-                    newPlayers.add(player);
+            Iterator<Player> iterator = players.iterator();
+            while (iterator.hasNext()) {
+                Player player = iterator.next();
+                if (player.getUserId().equals(userId)) {
+                    iterator.remove();
                 }
             }
-            players = newPlayers;
         } finally {
             lock.unlock();
         }
@@ -55,20 +59,12 @@ public class MatchingPool extends Thread{
     }
 
     private boolean checkMatch(Player a, Player b) {
-        int rating_minus = Math.abs(a.getRating() - b.getRating());
-        int a_time = a.getWaitingTime() * 10;
-        int b_time = b.getWaitingTime() * 10;
-        if (
-                a_time >= rating_minus && b_time >= rating_minus
-                && a.getDifficulty().equals(b.getDifficulty())
-        ) {
-            return true;
-        }
-        return false;
+        int ratingDiff = Math.abs(a.getRating() - b.getRating());
+        int allowedRatingDiff = Math.max(a.getWaitingTime(), b.getWaitingTime()) * RATING_PER_SECOND;
+        return allowedRatingDiff >= ratingDiff && a.getDifficulty().equals(b.getDifficulty());
     }
 
     private void sendResult(Player a, Player b) {
-        //System.out.println("匹配成功:" + a.toString() + " " + b.toString());
         MultiValueMap<String, String> data = new LinkedMultiValueMap<>();
         data.add("a_id", a.getUserId().toString());
         data.add("b_id", b.getUserId().toString());
@@ -77,41 +73,41 @@ public class MatchingPool extends Thread{
     }
 
     private void matchPlayers() {
-        boolean[] used = new boolean[players.size()];
-        for (int i = 0; i < players.size(); i ++ ) {
+        List<Player> currentPlayers = new ArrayList<>(players);
+        boolean[] used = new boolean[currentPlayers.size()];
+        List<Player> matched = new ArrayList<>();
+
+        for (int i = 0; i < currentPlayers.size(); i++) {
             if (used[i]) continue;
-            for (int j = i + 1; j < players.size(); j ++ ) {
+            for (int j = i + 1; j < currentPlayers.size(); j++) {
                 if (used[j]) continue;
-                Player a = players.get(i);
-                Player b = players.get(j);
+                Player a = currentPlayers.get(i);
+                Player b = currentPlayers.get(j);
                 if (a.getUserId().equals(b.getUserId())) {
                     used[j] = true;
                     continue;
                 }
-                System.out.println(a + " " + b);
-                if (checkMatch(a, b) && !a.getUserId().equals(b.getUserId())) {
+                if (checkMatch(a, b)) {
                     used[i] = true;
                     used[j] = true;
+                    matched.add(a);
+                    matched.add(b);
                     sendResult(a, b);
                     break;
                 }
-                
             }
         }
-        List<Player> newPlayers = new ArrayList<>();
-        for(int i = 0; i < players.size(); i ++ ) {
-            if(!used[i]) {
-                newPlayers.add(players.get(i));
-            }
+
+        for (Player p : matched) {
+            players.remove(p);
         }
-        players = newPlayers;
     }
 
     @Override
     public void run() {
         while(true) {
             try {
-                Thread.sleep(1000);
+                Thread.sleep(MATCH_INTERVAL_MS);
                 lock.lock();
                 try {
                     increaseWaitingTime();
@@ -121,8 +117,40 @@ public class MatchingPool extends Thread{
                 }
 
             } catch (InterruptedException e) {
-                throw new RuntimeException(e);
+                Thread.currentThread().interrupt();
+                break;
             }
+        }
+    }
+
+    static List<Player> getPlayersForTest() {
+        lock.lock();
+        try {
+            return new ArrayList<>(players);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    static void clearPlayersForTest() {
+        lock.lock();
+        try {
+            players.clear();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    boolean checkMatchForTest(Player a, Player b) {
+        return checkMatch(a, b);
+    }
+
+    void increaseWaitingTimeForTest() {
+        lock.lock();
+        try {
+            increaseWaitingTime();
+        } finally {
+            lock.unlock();
         }
     }
 }

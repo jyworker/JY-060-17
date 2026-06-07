@@ -28,4 +28,4 @@ yarn-error.log*
 .env.*.local
 
 # === Maven Wrapper 缓存 ===
-.mvn/wrapper/maven-wrapper.jar
+.mvn/wrapper/maven-wrapper.jarpushed.txt
